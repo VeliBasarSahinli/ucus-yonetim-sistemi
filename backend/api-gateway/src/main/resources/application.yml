@@ -1,0 +1,41 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      routes:
+        - id: auth-service
+          uri: http://${AUTH_SERVICE_HOST:auth-service}:8085
+          predicates:
+            - Path=/api/auth/**
+        - id: flight-service
+          uri: http://${FLIGHT_SERVICE_HOST:flight-service}:8082
+          predicates:
+            - Path=/api/flights/**
+        - id: reference-manager
+          uri: http://${REFERENCE_MANAGER_HOST:reference-manager}:8083
+          predicates:
+            - Path=/api/reference/**
+          filters:
+            - RewritePath=/api/reference/(?<segment>.*), /api/${segment}
+        - id: flight-archive-service
+          uri: http://${FLIGHT_ARCHIVE_HOST:flight-archive-service}:8084
+          predicates:
+            - Path=/api/audit/**,/api/reports/**
+
+app:
+  jwt:
+    secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"

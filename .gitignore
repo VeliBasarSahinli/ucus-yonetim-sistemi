@@ -1,0 +1,33 @@
+# === Java / Maven ===
+target/
+*.class
+*.jar
+*.war
+*.log
+*.iml
+.idea/
+*.orig
+
+# === Node / Frontend ===
+node_modules/
+frontend/dist/
+.env.local
+.env.*.local
+
+# === Python ===
+venv/
+__pycache__/
+*.pyc
+
+# === Docker / Infra ===
+infrastructure/.env
+
+# === IDE ===
+.vscode/
+
+# === OS ===
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

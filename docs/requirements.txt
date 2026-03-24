@@ -1,0 +1,770 @@
+Uçuş Yönetim Sistemi – Staj Projesi
+Analiz Dökümanı (v1.2 – Reference Manager & Redis Cache / 4 Haziran 2025)
+(Türkçe)
+
+1 Giriş
+Bu döküman, şirketimizin stajyer ekibine yönelik geliştirilecek Uçuş Yönetim Sistemi (UYS)
+için kapsamlı bir iş analizi sunar. Amaç, stajyerlere gerçek hayat problemlerini çözebilecekleri,
+modern teknolojilerle uygulama geliştirme deneyimi kazandırmaktır. v1.2 sürümünde:
+•
+
+Referans Manager adlı mikroservis tasarımı eklendi.
+
+•
+
+Diğer servislerin bu referans verilerini Redis üzerinden hızlıca önbellekten kullanması
+gereksinimi eklendi.
+
+•
+
+v1.1’deki Kafka tabanlı uçuş arşivleme gereksinimi korunmuştur.
+
+2 Amaç ve Kapsam
+•
+
+Amaç: Havayolu operasyon süreçlerini modelleyen yalın ama eksiksiz bir platform
+oluşturmak.
+
+•
+
+Kapsam
+o
+
+Referans veriler: Airline, Station, Aircraft, Route, FlightType – CRUD
+işlemleri Referans Manager mikroservisinde gerçekleştirilecek; diğer
+mikroservisler bu verileri Redis cache vasıtasıyla hızlı ve tutarlı biçimde
+okuyacak.
+
+o
+
+Kullanıcı Yönetimi: Kimlik doğrulama, yetkilendirme, rol yönetimi
+
+o
+
+Uçuş Yönetimi
+▪
+
+Manuel kayıt
+
+▪
+
+Dosya (CSV/XLSX) yükleme ile toplu kayıt
+
+o
+
+Uçuş Arşivleme (Kafka → Flight Archive Service)
+
+o
+
+Raporlama paneli (uçuş listesi, filtreleme, CSV dışa aktarma)
+
+o
+
+Audit log & hata izleme
+
+3 Paydaşlar
+Paydaş
+
+Rolü
+
+Beklentisi
+
+Stajyer Geliştiriciler
+
+Kod geliştirme
+
+Mentorluk, net gereksinim, geri bildirim
+
+Teknik Mentor
+
+Kod inceleme
+
+Temiz mimari, test kapsamı, dokümantasyon
+
+Ürün Sahibi / Analist Gereksinim seti Fonksiyonel kapsam, kullanıcı memnuniyeti
+
+Operasyon & BI
+Ekibi
+
+Arşiv ve rapor
+
+Gerçek-zamanlı uçuş olaylarını arşivden
+sorgulama
+
+Platform Ekibi
+
+Altyapı & CI/
+CD
+
+Redis, Kafka, Docker orkestrasyonu
+
+4 Terimler & Kısaltmalar
+•
+
+UYS – Uçuş Yönetim Sistemi
+
+•
+
+CSV – Comma-Separated Values
+
+•
+
+JWT – JSON Web Token
+
+•
+
+Kafka Topic – Kafka’da mantıksal mesaj kuyruğu
+
+•
+
+FAS – Flight Archive Service (Kafka tüketicisi mikroservis)
+
+•
+
+Redis Cache – Dağıtık önbellek (cluster mode)
+
+•
+
+Reference Manager (RM) – Referans verileri yöneten mikroservis
+
+5 Fonksiyonel Gereksinimler
+5.1 Kullanıcı Yönetimi
+1. Kayıt / Giriş – JWT tabanlı oturum.
+2. Roller: Admin, Operator, Viewer.
+3. Parola politikası, reset, MFA (isteğe bağlı).
+4. Aktivite günlüğü.
+5.2 Referans Veri Yönetimi (Reference Manager)
+Varlık
+
+Zorunlu Alanlar
+
+Özet Fonksiyonlar
+
+Airline ICAO, IATA, Ad
+
+Ekle, güncelle, pasif
+et
+
+Station ICAO, IATA, Ad, Ülke
+
+...
+
+Aircra TypeCode, Manufacturer,
+ft
+Seats
+
+...
+
+Route
+
+...
+
+Origin, Destination
+
+•
+
+Tüm CRUD işlemleri RM üzerinden REST/gRPC API.
+
+•
+
+Değişiklik sonrası reference.events Kafka topic’ine change event yayınlanır → Cache
+invalidation.
+
+•
+
+RM MySQL + Redis (local) → writethrough pattern.
+
+5.3 Uçuş Yönetimi
+
+•
+
+Manuel ekleme, dosya yükleme, versiyonlama, filtre, toplu güncelleme (önceki v1.1 ile
+aynı).
+
+•
+
+Uçuş servisleri referans verileri yalnızca Redis üzerinden okur (readonly).
+
+5.4 Uçuş Arşivleme (Kafka)
+Bu özellik, operasyonel veri tabanından ayrık, ölçeklenebilir ve sorgulanabilir bir uçuş geçmişi
+sağlar. Tasarım, Olay Kaynağı (Event Sourcing) ilkelerine kısmen yaklaşarak her değişikliği bir
+olay (event) hâlinde saklar.
+No
+
+AltGereksinim
+
+5.4.
+Event Formatı
+1
+5.4.
+Kafka Topic
+2
+
+Açıklama
+Mesaj gövdesi JSON Schema ya da Avro ile tanımlanır. Zorunlu
+alanlar: eventId (UUID), flightId, eventType (CREATED |
+UPDATED | DELETED | CANCELLED), payload, createdAt
+(ISO 8601), producer.
+flight.events – 12 partition, replication factor = 3. Retention:
+
+14 gün artı log compaction.
+
+Flight Service içerisinde Spring Kafka KafkaTemplate ile
+5.4.
+Üretici (Producer) asenkron, acks=all, idempotent producer
+3
+(enable.idempotence=true).
+Tüketici (Flight
+5.4.
+Archive Service –
+4
+FAS)
+
+Spring Kafka @KafkaListener → PostgreSQL archive_flights
+tablosu. Exactlyonce görünümü için Kafka → PostgreSQL
+transactionaloutbox / sinyal tablosu deseni uygulanır.
+
+5.4.
+Hata Yönetimi
+5
+
+Başarısız işlenen mesajlar 5 deneme sonrası flight.events.DLT
+(Dead Letter Topic)ʼe yönlendirilir. Ops ekibi Graylog veya
+Prometheus Alert ile uyarılır.
+
+5.4.
+Güvenlik
+6
+
+Kafka SASL_SSL, SCRAMSHA512 kimlik doğrulaması. Topic
+bazlı ACL: FlightService → write, FAS → read.
+
+5.4.
+Performans KPI
+7
+
+En az 2 000 event/s yayın, 5 000 event/s tüketim; uçtan uca
+gecikme p95 ≤ 200 ms.
+
+5.4.
+Monitoring
+8
+
+Prometheus exporter (JMX), Kafdrop/Grafana dashboard:
+throughput, lag, error count.
+
+Not: FAS, PostgreSQLʼde partitioned table (ay/ay) kullanır; uzun vadeli saklama için S3
+veya Glacierʼe günlük Parquet export pipelineʼı ileride eklenebilir.
+5.5 Raporlama
+UYS, operasyon ekibi ve BI kullanıcılarının gerçek zamanlı ve geriye dönük analiz ihtiyaçlarını
+karşılamak için iki katmanlı bir raporlama mimarisi sunar.
+5.5.1 Operasyonel Raporlar (OLTP)
+
+Ko
+
+R0
+1
+
+Günlük Uçuş
+Listesi
+
+Seçilen tarih aralığındaki
+tüm uçuşlar
+
+Tarih, Havayolu,
+İstasyon, Durum
+
+Tablo, CSV,
+Excel
+
+R0
+2
+
+Anlık Geciken
+Uçuşlar
+
+Şu an STD geçmiş ama
+kalkmamış uçuşlar
+
+İstasyon, Airline
+
+Tablo,
+Pushbildirim
+
+R0
+3
+
+İptal Trend
+Grafiği
+
+Son 30 gün iptal sayı/oran
+grafiği
+
+Havayolu, Rotasyon
+
+Çizgi Grafik,
+PNG
+
+5.5.2 Analitik Raporlar (OLAP)
+
+Ko
+d
+
+Gösterge Paneli
+
+Veri Kaynağı
+
+Görselleştirme
+
+Güncelleme
+
+D0
+1
+
+Havayolu
+Performansı
+
+FlightArchive
+(PostgreSQL star schema)
+
+Bar/Line Combo
+(ECharts)
+
+Saatlik
+materialized
+view
+
+D0
+2
+
+Station Yük
+Yoğunluğu
+
+FlightArchive + Reference Isı Haritası
+
+Günlük
+
+D0
+3
+
+Gecikme Kök
+Neden Analizi
+
+FlightArchive + Weather
+API
+
+Adhoc sorgu
+
+Sunburst Chart
+
+5.5.3 Teknoloji Yığını
+•
+
+Raporlama Servisi (mikroservis): Spring Boot + JOOQ/QueryDSL, FlightArchive okur.
+
+•
+
+Görselleştirme: Vue 3 + Apache ECharts bileşenleri.
+
+•
+
+İstemci Tarafı Önbellek: IndexedDB + SWR (stalewhilerevalidate) pattern.
+
+•
+
+Zamanlanmış Rapor Gönderimi: Quartz Scheduler → eposta (Excel & PDF) + Slack
+webhook.
+
+5.5.4 Erişim & Yetki
+
+Rol
+
+Yetki
+
+Viewer
+
+Operasyonel raporları görüntüleme
+
+Operator
+
+Viewer hakları + CSV/Excel dışa
+aktarma
+
+Admin/
+BI
+
+OLAP dashboard, planlı rapor, ham
+sorgu
+
+5.5.5 SLA & Performans
+•
+
+Operasyonel rapor sorgu süresi p95 ≤ 500 ms (Redis cacheʼli).
+
+•
+
+OLAP sorgularında 100 kayıt ≤ 5 sn.
+
+5.5.6 Gelecek Gelişim Alanları
+
+1. SelfService BI (Metabase veya Superset) entegrasyonu.
+
+2. Grafik İhracı: SVG → PDF batch.
+3. ML Tabanlı Gecikme Tahmini raporu (TensorFlow Serving + arşiv verisi).
+
+6 Kullanım Senaryoları
+ID
+
+Senaryo
+
+Akış
+
+UC0
+1
+
+Uçuş Eklemek (Manuel)
+
+...
+
+UC0
+2
+
+Referans Verisi Eklemek (RM)
+
+Admin → RM API → DB → Kafka event →
+Redis cache invalidate
+
+UC0
+3
+
+Uçuş Create sırasında Redis üzerinden
+Airline doğrulama
+
+UYS API → Redis → return
+
+UC0
+4
+
+Redis Cache Miss
+
+UYS API → RM API → Redis populate →
+devam
+
+UC0
+5
+
+Uçuş Olayını Kafka’ya Yayınlamak
+
+(v1.1)
+
+UC0
+6
+
+Arşiv Servisinin Tüketimi
+
+(v1.1)
+
+7 Veri Modeli
+Referans verileri RM DB’sinde saklanır; Redis anahtar şeması:
+ref:airline:{iata}
+JSON, TTL=24h (invalidate on event).
+
+8 Sistem Mimarisi Önerisi
+•
+
+•
+
+Microservices:
+o
+
+Reference Manager (RM) – Spring Boot, MySQL, publish events.
+
+o
+
+UYS Flight Service (FS) – Spring Boot, MySQL, consume RM via Redis.
+
+o
+
+Flight Archive Service (FAS) – Spring Boot, PostgreSQL, Kafka consumer.
+
+Data Flow:
+1.
+
+RM yazma → DB → Kafka reference.events
+
+2. Redis invalidation → FS cache refresh.
+
+•
+
+3.
+
+FS uçuş CRUD → Kafka flight.events
+
+4.
+
+FAS tüketim → arşiv DB.
+
+Infra: 3node Kafka, Redis cluster (3 master/replica), Docker Compose (dev) /
+Kubernetes (prod).
+Ben 1 node kafa, 1 node redis yapacağım (master replika ayrımı yok)
+
+•
+
+Frontend: Vue 3 SPA, çağrılar sadece FS ve RM gateway üzerinden.
+
+•
+
+Auth: Spring Security + JWT (shared across MS).
+
+┌─────────┐
+│ Vue UI │
+└─────────┘
+│ REST
+┌────────────────────────┐
+│
+API Gateway
+│
+└────────────────────────┘
+│
+│
+REST ▼
+▼ gRPC/REST
+┌──────────────┐
+Redis Cache
+┌───────────────┐
+│ Flight Svcs │◀───────────────▶│Reference Mgr │
+└──────────────┘
+│ Kafka flight.events
+▼
+┌───────────────┐
+│ Flight Archive│
+└───────────────┘
+
+└───────────────┘
+│ Kafka reference.events
+▼
+┌──────────────────┐
+│ (Cache Clients) │
+└──────────────────┘
+
+9 NonFunctional Gereksinimler
+•
+
+Redis Performansı: ≤ 2 ms p95 GET/SET.
+
+•
+
+Cache Tutarlılığı: Eventdriven invalidation ≤ 5 s.
+
+•
+
+RM Scalability: ≥ 100 writes/s sustained.
+
+•
+
+Diğer maddeler v1.1 ile aynı.
+
+10 Test Stratejisi
+Katma
+Test Tipi
+n
+
+Araç
+
+Not
+
+Redis
+
+Integratio Testcontainers +
+n
+Redis
+
+Cache hit/miss,
+expiry
+
+RM
+
+Contract
+
+Pact
+
+API schema
+
+Diğer
+
+—
+
+—
+
+v1.
+
+16 UI & UX Tasarımı – Uçuş Giriş Ekranı
+Amaç: Operatör ve Admin kullanıcılarının hızlı, hatasız ve erişilebilir biçimde yeni uçuş kaydı
+yapmalarını sağlamak.
+16.1 Genel Düzen
+•
+
+Yerleşim (Grid): ≥ lg breakpoint’te iki sütun (84) – sol tarafta uçuş/rota bilgisi, sağ
+tarafta zaman bilgisi.
+
+•
+
+Başlık Çubuğu: “Uçuş Ekle” + Breadcrumb (Dashboard / Uçuşlar / Yeni).
+
+•
+
+Form Kartları:
+
+1. Uçuş Bilgisi (sol)
+2. Zaman & Tür Bilgisi (sağ)
+3. Aksiyon Çubuğu (tam genişlik, sayfa altında sticky) Kaydet, İptal butonları.
+16.2 Alanlar & Bileşenler
+Alan
+
+Tip
+
+Zorunl
+Widget
+u
+
+Doğrulama
+
+Flight Numbe
+Text
+r
+
+✔
+
+MaskedInput AA9999
+
+^[A-Z]{2}\d{1,4}$
+
+Airline
+
+Combobox
+
+✔
+
+Async select (Redis
+cache)
+
+Seçim zorunlu
+
+Aircraft Type Combobox
+
+✔
+
+Async select
+
+Seçim zorunlu
+
+Origin
+(ICAO)
+
+Autocomplet
+✔
+e
+
+4 harf
+
+Uppercase
+
+Destination
+
+Autocomplet
+✔
+e
+
+4 harf
+
+Uppercase,
+Origin≠Dest
+
+Flight Date
+
+DatePicker
+
+✔
+
+yyyyMMdd
+
+≥ Today
+
+STD
+
+TimePicker
+
+✔
+
+24 h
+
+—
+
+STA
+
+TimePicker
+
+✔
+
+24 h
+
+≥ STD
+
+Flight Type
+
+RadioGroup ✔
+
+Passenger/Cargo/Position —
+
+Status
+
+Hidden
+
+Default Scheduled
+
+✖
+
+—
+
+16.3 Etkileşim & UX
+•
+
+Klavye Kısayolu: Ctrl + S → Kaydet.
+
+•
+
+Canlı Doğrulama: Hata anında kırmızı kenarlık + tooltip.
+
+•
+
+Async Lookup: Dropdown listeleri Redis→debounce 300 ms.
+
+•
+
+Dirty Check: Sayfadan ayrılırken onay modalı.
+
+16.4 API Akışı
+1. Kaydet → /api/flights POST.
+2. Service layer insert → Kafka flight.events publish.
+3. UI başarı toast → form reset veya detay sayfasına yönlendirme.
+16.5 Erişilebilirlik (A11y)
+•
+
+Tab sırası mantıksal.
+
+•
+
+Tüm girdiler aria-label içerir.
+
+•
+
+Renk kontrastı WCAG AA ≥ 4.5:1.
+
+•
+
+Hata mesajı için aria-live="assertive".
+
+16.6 Görsel Wireframe
+(İsteğe bağlı olarak Figma/PNG wireframe hazırlanabilir; talep ederseniz oluşturalım.)
+
+
